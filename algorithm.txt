@@ -1,0 +1,238 @@
+================================================================================
+   FACENET TRAINING PIPELINE — ALGORITHM DOCUMENTATION
+   Configuration: MTCNN + FaceNet (512D Embeddings) | CPU Mode | Multi-User
+================================================================================
+
+OVERVIEW
+--------
+This system is a fully offline, CPU-based multi-user face recognition pipeline.
+It is divided into three stages:
+  Stage 1 → Frame Extraction    (extract_frames.py)
+  Stage 2 → Model Training      (train.py)
+  Stage 3 → Real-Time Recognition (recognize.py)
+
+
+================================================================================
+STAGE 1 — FRAME EXTRACTION  [extract_frames.py]
+================================================================================
+
+PURPOSE:
+  Extract image frames from raw video files to build the training dataset.
+
+ALGORITHM:
+  1. Accept video file path and output directory as inputs.
+  2. Open video using OpenCV VideoCapture.
+  3. For every 5 frames (sample_interval=5), save the first 2 frames.
+     → This is a sliding window approach:
+       frame_idx % sample_interval < frames_to_keep → save
+  4. Each saved frame is given a unique UUID filename (e.g., a3f92c.jpg)
+     to prevent naming collisions.
+  5. Saved frames are written to: dataset/images/<Person_Name>/
+
+INPUT:
+  - videos/video1.mp4
+  - videos/video2.mp4
+
+OUTPUT:
+  - dataset/images/<Person_Name>/*.jpg
+
+NOTE:
+  - The output folder name must match the identity name used for training.
+  - Frames are sampled (not every frame) to avoid redundant/near-identical data.
+
+
+================================================================================
+STAGE 2 — MODEL TRAINING  [train.py]
+================================================================================
+
+PURPOSE:
+  Scan all identity folders in dataset/images/, detect faces, generate 512D
+  FaceNet embeddings, and save trained models per identity.
+
+ALGORITHM:
+
+  STEP 1 — Initialization
+    1. Load MTCNN (face detector) in keep_all=True mode.
+    2. Load InceptionResnetV1 pretrained on VGGFace2 (FaceNet model).
+    3. Discover all subdirectories inside dataset/images/
+       → Each subdirectory = one unique identity
+
+  STEP 2 — Per-Identity Processing Loop
+    For each identity folder:
+
+    A. Duplicate Training Check
+       → Check if dataset/images/<Name>/.trained file exists.
+       → If YES and force=False → skip this identity (already trained).
+       → If --force flag passed → retrain regardless.
+
+    B. Image Discovery
+       → Collect all .jpg, .jpeg, .png, .webp files inside the folder.
+       → If no images found → skip with warning.
+
+    C. Per-Image Face Processing
+       For each image:
+         i.   Read image with OpenCV (BGR format).
+         ii.  Convert BGR → RGB.
+         iii. Run MTCNN detection → returns bounding boxes + landmarks.
+         iv.  If no face detected → skip this image (do NOT discard for blur).
+         v.   If multiple faces detected → select largest bounding box by area.
+         vi.  Extract left_eye and right_eye landmarks.
+         vii. FACE ALIGNMENT:
+              - Compute angle between eyes using atan2(dy, dx).
+              - Apply affine rotation around eye midpoint.
+              - This corrects for head tilt.
+         viii. Crop aligned face using bounding box coordinates.
+         ix.  Resize face crop → 160×160 pixels (FaceNet standard input size).
+         x.   Normalize pixel values:
+              pixel = (pixel - 127.5) / 128.0
+              → Maps [0, 255] to approximately [-1, 1]
+         xi.  Convert to PyTorch tensor, shape: (3, 160, 160)
+         xii. Pass through FaceNet → output: 512D embedding vector
+         xiii. L2 Normalize the embedding:
+              emb = emb / ||emb||
+              → Projects embedding onto unit hypersphere
+
+    D. Embedding Aggregation
+       → Stack all valid embeddings → shape (N, 512)
+       → Compute mean vector across all N embeddings
+       → L2 normalize the mean vector
+       → This is the identity's primary reference embedding
+
+    E. Adaptive Threshold Computation
+       → Compute cosine similarity of each embedding vs mean_embedding
+       → threshold = mean_similarity - (2 × std_deviation)
+       → Clamp to minimum: max(0.50, threshold)
+       → This ensures the threshold is statistically meaningful
+
+    F. Model Artifact Storage
+       Save to models/<IdentityName>/:
+         - mean_embedding.npy   → Primary reference vector (512D)
+         - all_embeddings.npy   → All embeddings matrix (N × 512)
+         - metadata.json        → Training statistics
+
+    G. Mark as Trained
+       → Create: dataset/images/<IdentityName>/.trained
+       → Prevents retraining on future runs
+
+  STEP 3 — Summary
+    → Print count of trained and skipped identities.
+
+INPUT:
+  - dataset/images/<IdentityName>/*.jpg
+
+OUTPUT:
+  - models/<IdentityName>/mean_embedding.npy
+  - models/<IdentityName>/all_embeddings.npy
+  - models/<IdentityName>/metadata.json
+  - dataset/images/<IdentityName>/.trained
+
+
+================================================================================
+STAGE 3 — REAL-TIME RECOGNITION  [recognize.py]
+================================================================================
+
+PURPOSE:
+  Load all trained identity models and perform real-time face recognition
+  via webcam using cosine similarity matching.
+
+ALGORITHM:
+
+  STEP 1 — Load All Trained Identities
+    1. Scan models/ directory for all subfolders.
+    2. For each identity folder:
+       → Load mean_embedding.npy
+       → Load threshold from metadata.json
+    3. Store all identities in memory as a list.
+
+  STEP 2 — Model Initialization
+    → Load MTCNN (face detector), keep_all=False (single face mode)
+    → Load FaceNet InceptionResnetV1 pretrained on VGGFace2
+
+  STEP 3 — Real-Time Webcam Loop
+    For each captured frame:
+
+    A. Face Detection
+       → Convert BGR → RGB
+       → Run MTCNN → bounding box + 5-point landmarks
+
+    B. Face Processing (if face detected)
+       i.   Extract bounding box coordinates (x1, y1, x2, y2)
+       ii.  Apply face alignment using eye landmarks (same as training)
+       iii. Crop aligned face region
+       iv.  Liveness Check:
+            - Convert face to grayscale, resize to 80×80
+            - Compute pixel difference vs previous frame
+            - mean(diff) > 1.0 → considered live
+            - Prevents photo/screen spoofing
+       v.   Resize to 160×160, normalize, convert to tensor
+       vi.  Generate 512D embedding via FaceNet
+       vii. L2 normalize embedding
+
+    C. Identity Matching
+       For each loaded identity:
+         → cosine_similarity = dot(embedding, identity.mean_embedding)
+       → Select identity with highest similarity score
+
+    D. Temporal Smoothing (Pattern Engine)
+       → Maintain rolling history (last 5 frames) of similarity scores
+       → Compute average similarity over history window
+       → Require ≥ 60% of history frames to exceed threshold for a match
+       → Also track name history → pick most common identity in window
+
+    E. Decision & Display
+       If (avg_similarity ≥ threshold) AND (liveness check passed):
+         → GREEN bounding box
+         → Display: "Welcome, <IdentityName>"
+       Else:
+         → RED bounding box
+         → Display: "Not Permitted"
+       → Show confidence score below bounding box
+       → Show loaded identity list as HUD overlay
+
+    F. Reset on No Face
+       → Clear similarity history
+       → Clear name history
+       → Reset liveness prev_frame reference
+
+  STEP 4 — Exit
+    → Press 'q' to quit
+    → Release webcam, destroy OpenCV windows
+
+
+================================================================================
+FACE ALGEBRA — COSINE SIMILARITY EXPLAINED
+================================================================================
+
+FaceNet maps each face image to a point in 512-dimensional space.
+Faces of the same person cluster close together.
+Faces of different people are far apart.
+
+Cosine Similarity between two embeddings A and B:
+  similarity = dot(A, B) / (||A|| × ||B||)
+
+Since all embeddings are L2-normalized (||A|| = ||B|| = 1):
+  similarity = dot(A, B)
+
+Range:
+  similarity = 1.0  → identical face
+  similarity = 0.5  → same person (typical threshold range)
+  similarity = 0.0  → completely unrelated faces
+  similarity < 0.0  → very different
+
+
+================================================================================
+COMPLETE PIPELINE FLOW
+================================================================================
+
+  [Raw Videos]
+       ↓  extract_frames.py
+  [dataset/images/<Name>/*.jpg]
+       ↓  train.py
+  [models/<Name>/mean_embedding.npy]
+       ↓  recognize.py
+  [Real-Time Identity Recognition via Webcam]
+
+
+================================================================================
+END OF ALGORITHM DOCUMENTATION
+================================================================================

@@ -1,0 +1,6 @@
+facenet-pytorch
+torch
+torchaudio
+torchvision
+opencv-python
+numpy
