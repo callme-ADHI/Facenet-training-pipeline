@@ -24,16 +24,8 @@ dataset/images/*/
 models/*/
 !models/.gitkeep
 
-# Trained markers
-dataset/images/**/.trained
-
 # Logs
 logs/
-
-# Videos (large binary files)
-videos/*.mp4
-videos/*.avi
-videos/*.mov
 
 # OS
 .DS_Store

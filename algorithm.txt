@@ -6,48 +6,28 @@
 OVERVIEW
 --------
 This system is a fully offline, CPU-based multi-user face recognition pipeline.
-It is divided into three stages:
-  Stage 1 → Frame Extraction    (extract_frames.py)
-  Stage 2 → Model Training      (train.py)
-  Stage 3 → Real-Time Recognition (recognize.py)
+It is divided into two stages:
+  Stage 1 → Model Training      (train.py)
+  Stage 2 → Real-Time Recognition (recognize.py)
+
+Data is provided directly as images placed in dataset/images/<IdentityName>/
+No video recording or frame extraction step is required.
 
 
 ================================================================================
-STAGE 1 — FRAME EXTRACTION  [extract_frames.py]
-================================================================================
-
-PURPOSE:
-  Extract image frames from raw video files to build the training dataset.
-
-ALGORITHM:
-  1. Accept video file path and output directory as inputs.
-  2. Open video using OpenCV VideoCapture.
-  3. For every 5 frames (sample_interval=5), save the first 2 frames.
-     → This is a sliding window approach:
-       frame_idx % sample_interval < frames_to_keep → save
-  4. Each saved frame is given a unique UUID filename (e.g., a3f92c.jpg)
-     to prevent naming collisions.
-  5. Saved frames are written to: dataset/images/<Person_Name>/
-
-INPUT:
-  - videos/video1.mp4
-  - videos/video2.mp4
-
-OUTPUT:
-  - dataset/images/<Person_Name>/*.jpg
-
-NOTE:
-  - The output folder name must match the identity name used for training.
-  - Frames are sampled (not every frame) to avoid redundant/near-identical data.
-
-
-================================================================================
-STAGE 2 — MODEL TRAINING  [train.py]
+STAGE 1 — MODEL TRAINING  [train.py]
 ================================================================================
 
 PURPOSE:
   Scan all identity folders in dataset/images/, detect faces, generate 512D
   FaceNet embeddings, and save trained models per identity.
+
+SKIP LOGIC:
+  On each training run, the script compares folder names in dataset/images/
+  against folders already present in models/.
+  → If models/<Identity>/ exists         → SKIP (already trained)
+  → If models/<Identity>/ does not exist → TRAIN
+  → Pass --force flag to retrain ALL identities regardless
 
 ALGORITHM:
 
@@ -56,13 +36,13 @@ ALGORITHM:
     2. Load InceptionResnetV1 pretrained on VGGFace2 (FaceNet model).
     3. Discover all subdirectories inside dataset/images/
        → Each subdirectory = one unique identity
+    4. Build a set of already-trained identities by listing models/ directory.
 
   STEP 2 — Per-Identity Processing Loop
     For each identity folder:
 
-    A. Duplicate Training Check
-       → Check if dataset/images/<Name>/.trained file exists.
-       → If YES and force=False → skip this identity (already trained).
+    A. Skip Check
+       → If models/<Identity>/ folder already exists AND force=False → skip.
        → If --force flag passed → retrain regardless.
 
     B. Image Discovery
@@ -74,7 +54,7 @@ ALGORITHM:
          i.   Read image with OpenCV (BGR format).
          ii.  Convert BGR → RGB.
          iii. Run MTCNN detection → returns bounding boxes + landmarks.
-         iv.  If no face detected → skip this image (do NOT discard for blur).
+         iv.  If no face detected → skip this image.
          v.   If multiple faces detected → select largest bounding box by area.
          vi.  Extract left_eye and right_eye landmarks.
          vii. FACE ALIGNMENT:
@@ -108,27 +88,26 @@ ALGORITHM:
        Save to models/<IdentityName>/:
          - mean_embedding.npy   → Primary reference vector (512D)
          - all_embeddings.npy   → All embeddings matrix (N × 512)
-         - metadata.json        → Training statistics
-
-    G. Mark as Trained
-       → Create: dataset/images/<IdentityName>/.trained
-       → Prevents retraining on future runs
+         - metadata.json        → Training statistics + threshold
 
   STEP 3 — Summary
     → Print count of trained and skipped identities.
 
 INPUT:
-  - dataset/images/<IdentityName>/*.jpg
+  - dataset/images/<IdentityName>/*.jpg  (or .jpeg, .png, .webp)
 
 OUTPUT:
   - models/<IdentityName>/mean_embedding.npy
   - models/<IdentityName>/all_embeddings.npy
   - models/<IdentityName>/metadata.json
-  - dataset/images/<IdentityName>/.trained
+
+USAGE:
+  ./run.sh train              # Train only new/missing identities
+  ./run.sh train --force      # Retrain ALL identities from scratch
 
 
 ================================================================================
-STAGE 3 — REAL-TIME RECOGNITION  [recognize.py]
+STAGE 2 — REAL-TIME RECOGNITION  [recognize.py]
 ================================================================================
 
 PURPOSE:
@@ -224,13 +203,14 @@ Range:
 COMPLETE PIPELINE FLOW
 ================================================================================
 
-  [Raw Videos]
-       ↓  extract_frames.py
-  [dataset/images/<Name>/*.jpg]
+  [Place images in dataset/images/<Name>/]
        ↓  train.py
   [models/<Name>/mean_embedding.npy]
        ↓  recognize.py
   [Real-Time Identity Recognition via Webcam]
+
+  Skip logic: If models/<Name>/ already exists → skip training for that person.
+  Force retrain: ./run.sh train --force
 
 
 ================================================================================

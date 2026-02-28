@@ -14,7 +14,6 @@ from facenet_pytorch import MTCNN, InceptionResnetV1
 THRESHOLD_BASE     = 0.50   # Minimum allowable threshold
 EMBED_SIZE         = 512
 IMG_SIZE           = 160
-TRAINED_MARKER     = ".trained"
 
 # ─────────────────────────────────────────────
 #  UTILITIES
@@ -112,6 +111,12 @@ def train(force=False):
     os.makedirs(models_dir, exist_ok=True)
     device = torch.device("cpu")
 
+    # Build a set of identities that already have a trained model folder
+    already_trained = {
+        d for d in os.listdir(models_dir)
+        if os.path.isdir(os.path.join(models_dir, d))
+    }
+
     print("=" * 60)
     print("  Multi-User Face Recognition — Training Pipeline")
     print("  Mode: CPU | Embeddings: 512D (VGGFace2 FaceNet)")
@@ -140,14 +145,13 @@ def train(force=False):
 
     for identity in identity_folders:
         identity_img_dir = os.path.join(images_dir, identity)
-        trained_marker   = os.path.join(identity_img_dir, TRAINED_MARKER)
         model_output_dir = os.path.join(models_dir, identity)
 
         print(f"─── Identity: [{identity}] " + "─" * (40 - len(identity)))
 
-        # Skip if already trained
-        if not force and os.path.exists(trained_marker):
-            print(f"  ↳ Already trained. Skipping. (use --force to retrain)\n")
+        # Skip if a model folder for this identity already exists in models/
+        if not force and identity in already_trained:
+            print(f"  ↳ Model folder already exists in models/{identity}/. Skipping. (use --force to retrain)\n")
             skipped_count += 1
             continue
 
@@ -211,9 +215,6 @@ def train(force=False):
         }
         with open(os.path.join(model_output_dir, "metadata.json"), "w") as f:
             json.dump(metadata, f, indent=4)
-
-        # Mark dataset folder as trained
-        open(trained_marker, "w").close()
 
         print(f"  ↳ ✅ Trained successfully.")
         print(f"     Valid faces   : {valid_faces}/{total_images}")
